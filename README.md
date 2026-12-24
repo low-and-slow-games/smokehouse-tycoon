@@ -25,7 +25,7 @@ Progress saves automatically in the browser (localStorage), and saves can be exp
 
 ## AI disclosure
 
-This game was built with substantial AI assistance. Design direction, scope decisions, balance rulings, and final approval are human (Low and Slow Games). Code and draft copy were AI-generated, then human-directed through multiple review rounds and playtesting. See `AI-USE-LOG.md` for the full record.
+Designed, directed, and playtested by Low and Slow Games, with AI tools helping on code, artwork, and draft copy through multiple review rounds. Design direction, scope decisions, balance rulings, and final approval are the studio's.
 
 ## License
 
