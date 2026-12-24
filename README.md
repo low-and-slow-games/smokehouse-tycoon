@@ -4,6 +4,8 @@ A BBQ joint idle tycoon game by **Low and Slow Games**.
 
 Tap to smoke and sell, hire your pit crew, build out eight production lines from Prep Cook to BBQ Franchise, chase milestones, bank trophies in the Cookoff Circuit, and tour the four great BBQ regions: Texas, Kansas City, Carolina, and Memphis.
 
+![Smokehouse Tycoon cover art](cover.png)
+
 ## Play
 
 Download [`index.html`](https://raw.githubusercontent.com/low-and-slow-games/smokehouse-tycoon/main/index.html) and open it in any modern browser. No build step, no server, no dependencies: everything, fonts included, is inside the one file, and it makes no network requests. A hosted play link will replace this download when the game launches.

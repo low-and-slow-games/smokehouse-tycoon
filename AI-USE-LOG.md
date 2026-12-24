@@ -15,6 +15,8 @@ Kept by Low and Slow Games so any portal, platform, or partner can see exactly w
 - Dec 24, 2026: monetization plan reviewed by all three teams; trademark check run; game renamed from its working title to Smokehouse Tycoon before any public use of the old name.
 - Dec 24, 2026: public repo published under the Low and Slow Games GitHub org and vetted by all three teams. On their findings: the browser storage keys were renamed from the working-title prefix to smokehouseTycoon, with automatic migration so existing saves and claim records carry over; the display fonts were bundled into the file; and this log and the README were corrected for precision.
 
+- Dec 24, 2026: cover art generated with an AI image model (offset smoker, brisket, title treatment), selected and approved by the human, and added to the repo. Gameplay screenshots will be captured from the hosted build at launch.
+
 ## What AI did not do
 
 - No AI made any business, legal, or publishing decision. Those are the human's, recorded in the studio's planning documents and in this log's timeline. AI produced research, analysis, and recommendations (including the trademark search and the monetization plan); every decision on them was the human's.
