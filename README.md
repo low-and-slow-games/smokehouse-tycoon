@@ -8,7 +8,7 @@ Tap to smoke and sell, hire your pit crew, build out eight production lines from
 
 ## Play
 
-Download [`index.html`](https://raw.githubusercontent.com/low-and-slow-games/smokehouse-tycoon/main/index.html) and open it in any modern browser. No build step, no server, no dependencies: everything, fonts included, is inside the one file, and it makes no network requests. A hosted play link will replace this download when the game launches.
+**Play it live: [smokehouse-tycoon.pages.dev](https://smokehouse-tycoon.pages.dev)** in any modern browser. Or download [`index.html`](https://raw.githubusercontent.com/low-and-slow-games/smokehouse-tycoon/main/index.html) and open it yourself: no build step, no server, no dependencies; everything, fonts included, is inside the one file, and the game itself makes no network requests.
 
 Progress saves automatically in the browser (localStorage), and saves can be exported and imported as a save file from the Save section in game.
 
