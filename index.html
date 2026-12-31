@@ -924,6 +924,154 @@ function syncMuteBtn(){
   var top = (typeof document !== "undefined") ? document.getElementById("muteBtnTop") : null;
   if (top) top.textContent = label;
 }
+/* ---------- Adapter audio hold ----------
+   A named, transient hold on the game's audio for portal ad
+   breaks, so an adapter no longer has to reach for this module's
+   internals (window.sfxCtx / window.sfxMaster) by name. The hold
+   zeroes the master gain and suspends the context; the release
+   restores ONLY what the hold itself took: the captured master
+   value goes back, and the context is resumed only if this hold
+   is the one that suspended it (a context already suspended for
+   unrelated reasons stays suspended). The player's persisted
+   mute choice is never read or written here: the hold is purely
+   transient. Idempotent: a second hold while held captures
+   nothing new, and a release while not held is a no-op. With no
+   audio context yet (no gesture so far) both are harmless. */
+var sfxHoldOn = false, sfxHoldGain = null, sfxHoldSuspended = false;
+function sfxAudioHold(){
+  if (sfxHoldOn) return;
+  sfxHoldOn = true;
+  sfxHoldGain = null; sfxHoldSuspended = false;
+  try {
+    if (sfxMaster && sfxMaster.gain && typeof sfxMaster.gain.value === "number"){
+      sfxHoldGain = sfxMaster.gain.value;
+      sfxMaster.gain.value = 0;
+    }
+  } catch(e){ /* each half is guarded: a failure in one cannot block the other */ }
+  try {
+    if (sfxCtx && sfxCtx.state === "running" && typeof sfxCtx.suspend === "function"){
+      sfxHoldSuspended = true; // this hold owns the suspension from here on
+      var p = sfxCtx.suspend();
+      if (p && typeof p.catch === "function") p.catch(function(){});
+    }
+  } catch(e){ /* as above */ }
+}
+function sfxAudioRelease(){
+  if (!sfxHoldOn) return;
+  sfxHoldOn = false;
+  try {
+    if (sfxMaster && sfxMaster.gain && sfxHoldGain !== null) sfxMaster.gain.value = sfxHoldGain;
+  } catch(e){ /* as above */ }
+  sfxHoldGain = null;
+  try {
+    if (sfxHoldSuspended && sfxCtx && sfxCtx.state === "suspended" && typeof sfxCtx.resume === "function"){
+      var p = sfxCtx.resume();
+      if (p && typeof p.catch === "function") p.catch(function(){});
+    }
+  } catch(e){ /* as above */ }
+  sfxHoldSuspended = false;
+}
+function sfxAudioIsHeld(){ return sfxHoldOn; }
+/* ===================== ADAPTER PAUSE HOOK =====================
+   A seam-level pause for portal ad breaks, exposed as
+   window.ST_PAUSE (with the audio hold above as window.ST_AUDIO).
+   The plain build ships with nothing that calls it: no adapter,
+   no pause, gameplay unchanged in every observable way. A portal
+   adapter calls pause() when its SDK reports an ad break started
+   (GD's SDK_GAME_PAUSE) and resume() when it ends
+   (SDK_GAME_START) — the pause AND mute GD's mandatory settings
+   require: pause() also engages the audio hold, resume()
+   releases it.
+
+   Semantics: paused time does not exist for the game's tick
+   path. While paused, gameTick renders but settles nothing, and
+   the cookoff tick re-baselines exactly as it does behind a
+   modal. resume() shifts the tick-path anchors forward by the
+   paused duration — lastTick and cookoffLastTick on the
+   performance clock, absenceStart and tabHiddenAt on the wall
+   clock — so the first tick after a resume sees an ordinary
+   small dt: N paused seconds produce no income at any rate,
+   and the gap is never read as an absence (no offline
+   settlement, no absence-budget charge, no First Service Bonus
+   absence credit for time that was an ad). Systems that
+   advance only from tick dt (accrual, heat decay, the Lunch
+   Rush clocks, playSeconds) freeze with the tick and need no
+   anchors of their own. Wall-clock deadlines are NOT paused,
+   by design: a catering reservation's endsAt and the save/load
+   offline settlement are this game's documented away-time
+   treatment in every build, and an ad break is away time for
+   them exactly as a backgrounded tab is. Calendar reads
+   (today's date, the cookoff week, the market day) are dates,
+   not durations, and stand as they are.
+
+   Safety: pause is idempotent (a second pause keeps the first
+   pause's anchors, so the shift can never compound), resume
+   without a pause is a no-op, and the pause state is runtime
+   only: it is never written to the save, an export, any
+   per-save record, or storage of any kind, so it cannot enter
+   the save fingerprint. Backstop: if a resume never arrives
+   (a wedged SDK), the next player input after the pause
+   resumes the game; inputs within 300 ms of the pause are
+   ignored, because the input that triggered the break can
+   still be dispatching when the SDK's pause lands, and it
+   must not cancel its own ad. */
+var stPauseOn = false, stPausePerfAt = 0, stPauseDateAt = 0;
+function stPauseNowPerf(){ return (typeof performance !== "undefined" ? performance.now() : Date.now()); }
+function stPauseGame(){
+  if (stPauseOn) return;
+  stPauseOn = true;
+  stPausePerfAt = stPauseNowPerf();
+  stPauseDateAt = Date.now();
+  sfxAudioHold();
+}
+function stPauseResume(){
+  if (!stPauseOn) return;
+  stPauseOn = false;
+  var perfDur = stPauseNowPerf() - stPausePerfAt;
+  var dateDur = Date.now() - stPauseDateAt;
+  if (perfDur > 0){
+    lastTick += perfDur; // the game tick's performance-clock anchor (declared with the tick itself, later in this script); the paused tick never writes it, so it is stale by exactly the paused span
+    if (typeof cookoffLastTick === "number"){
+      // The cookoff tick DOES re-baseline its anchor while paused
+      // (the modal/hidden pattern), so clamp the shift at now:
+      // it repairs only the span the ticks never saw and can
+      // never push the anchor into the future.
+      var shiftedTick = cookoffLastTick + perfDur;
+      var nowPerf = stPauseNowPerf();
+      cookoffLastTick = shiftedTick > nowPerf ? nowPerf : shiftedTick;
+    }
+  }
+  if (dateDur > 0){
+    if (absenceStart > 0){ absenceStart += dateDur; saveAbsence(); } // an absence already running keeps its true length: the ad span is not absence
+    if (tabHiddenAt > 0) tabHiddenAt += dateDur;
+  }
+  sfxAudioRelease();
+}
+function stPauseIsOn(){ return stPauseOn; }
+function stAdsSuppressed(){
+  // True while an ad break must not start: any modal is open, a
+  // cookoff Turn-In is live, or a break is already in progress.
+  // Adapters keep a pending break (GD's pre-roll above all)
+  // armed while this reads true instead of firing into these
+  // states: a Turn-In entered on the same tap as a first-input
+  // pre-roll would otherwise score unattended behind the ad,
+  // and a post-prestige break could land on the pending
+  // contract-choice modal.
+  if (stPauseOn) return true;
+  if (typeof cookoffActive !== "undefined" && cookoffActive) return true;
+  return isModalOpen();
+}
+if (typeof document !== "undefined" && document.addEventListener){
+  var stPauseBackstop = function(){
+    if (stPauseOn && stPauseNowPerf() - stPausePerfAt >= 300) stPauseResume();
+  };
+  document.addEventListener("pointerdown", stPauseBackstop, true);
+  document.addEventListener("keydown", stPauseBackstop, true);
+}
+if (typeof window !== "undefined"){
+  window.ST_AUDIO = { hold: sfxAudioHold, release: sfxAudioRelease, isHeld: sfxAudioIsHeld };
+  window.ST_PAUSE = { pause: stPauseGame, resume: stPauseResume, isPaused: stPauseIsOn, adsSuppressed: stAdsSuppressed };
+}
 /* ============================== DATA ============================== */
 var GENS = [
   { name:"Prep Cook",        desc:"Rubs, trims, and keeps the cutting board moving.",        baseCost:15,       baseCps:0.6,   icon:"knife" },
@@ -2524,7 +2672,7 @@ function startCookoff(){
    hidden the window pauses outright: hidden time consumes nothing. */
 function cookoffTick(nowOverride){
   if (!cookoffActive) return;
-  if ((typeof document !== "undefined" && document.hidden) || isModalOpen()){
+  if ((typeof document !== "undefined" && document.hidden) || isModalOpen() || stPauseOn){
     cookoffLastTick = (typeof performance !== "undefined" ? performance.now() : Date.now());
     if (typeof nowOverride === "number") cookoffLastTick = nowOverride;
     return;
@@ -4115,6 +4263,7 @@ document.addEventListener("pointerdown", endAbsence, true);
 document.addEventListener("keydown", endAbsence, true);
 var lastTick = performance.now();
 function gameTick(){
+  if (stPauseOn){ render(); return; } // adapter pause (ad break): the tick settles nothing, and resume() shifts lastTick so the paused span never appears as elapsed time
   var now = performance.now();
   var rawDt = (now - lastTick) / 1000; lastTick = now;
   if (rawDt <= 0){ render(); return; }
