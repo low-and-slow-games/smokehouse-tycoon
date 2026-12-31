@@ -156,6 +156,7 @@
   .statblock .v{font-family:"DM Mono",monospace;font-weight:700;font-size:17px;line-height:1.15;white-space:nowrap}
   .statblock .v.ember{color:var(--ember)}
   .statblock .v.gold{color:var(--gold)}
+  .mute-stat{font:inherit;color:inherit;cursor:pointer;text-align:left}
 
   /* ---------- section menu ---------- */
   .secnav{background:var(--card2);border-bottom:2px solid var(--line);box-shadow:0 6px 16px rgba(0,0,0,.07)}
@@ -477,6 +478,7 @@
       <div class="statblock stat-secondary" data-stat-nav="prestige" role="button" tabindex="0" aria-label="Trophies: go to Prestige"><div class="k">🏆 Trophies</div><div class="v gold" id="uiTrophies">0</div></div>
       <div class="statblock stat-secondary" id="goalBadgeBlock" data-stat-nav="ledger" role="button" tabindex="0" aria-label="Goals: go to the Ledger"><div class="k">🎯 Goals</div><div class="v"><span id="goalProgressCount">0/30</span> <span style="color:var(--green);font-size:13px">· <span id="goalReadyCount">0</span> ready</span></div></div>
       <div class="statblock stat-secondary" id="caterBlock" data-stat-nav="catering" role="button" tabindex="0" aria-label="Catering: go to the Catering Board"><div class="k">🍽️ Catering</div><div class="v" id="uiCater">3 offers left</div></div>
+      <button type="button" class="statblock mute-stat" id="muteBtnTop" aria-label="Toggle sound">🔊 Sound: On</button>
     </div>
   </div>
 </header>
@@ -654,6 +656,7 @@
       <input type="file" id="importFile" accept=".json,application/json" hidden>
       <div class="btn-row" style="margin-top:8px">
         <button class="btn ghost" id="howBtn">How to Play</button>
+        <button class="btn ghost" id="muteBtn">🔊 Sound: On</button>
         <button class="btn ghost" id="resetBtn" style="color:var(--red)">Hard Reset</button>
       </div>
       <p class="hint">Offline earnings: while you are away your crew keeps selling at <b id="uiOfflineRate">50%</b> of your per-second rate, for up to <b id="uiOfflineCap">8 hours</b>. Paid automatically when you return, or when you import a save.</p>
@@ -779,6 +782,148 @@
     } catch(e){ /* storage unavailable: leave that key untouched and try again next load */ }
   }
 })();
+/* ============================== SOUND ==============================
+   A tiny WebAudio synth: every sound is built in code from oscillators
+   and one filtered noise buffer. No audio files, no external requests.
+   The AudioContext is created lazily on the first user gesture
+   (pointerdown, click, or keydown), never on load, so nothing can sound
+   before the player first interacts. Mute persists in its own storage
+   key, smokehouseTycoonMuted, outside the save object: it never enters
+   a save, an export, or the save fingerprint. If WebAudio is missing
+   or throws, every entry point below is a silent no-op and the game
+   runs exactly as before. */
+var SFX_MUTE_KEY = "smokehouseTycoonMuted";
+var sfxCtx = null, sfxMaster = null, sfxBroken = false, sfxGestured = false, sfxLastTapAt = 0;
+var sfxAmbSrc = null, sfxAmbGain = null, sfxAmbMute = null, sfxAmbBuffer = null;
+function sfxMuted(){
+  try { return localStorage.getItem(SFX_MUTE_KEY) === "1"; } catch(e){ return false; }
+}
+function setSfxMuted(m){
+  try { localStorage.setItem(SFX_MUTE_KEY, m ? "1" : "0"); } catch(e){ /* storage unavailable: the choice just will not persist */ }
+  sfxAmbienceSync();
+}
+function sfxEnsure(){
+  if (sfxCtx){
+    if (sfxCtx.state === "suspended" && sfxCtx.resume){ try { sfxCtx.resume(); } catch(e){ /* stays silent until the browser allows sound */ } }
+    else sfxAmbienceSync();
+    return sfxCtx;
+  }
+  if (!sfxGestured || sfxBroken) return null; // no context before the first gesture, and none ever after a failure
+  try {
+    var AC = null;
+    if (typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext)) AC = window.AudioContext || window.webkitAudioContext;
+    else if (typeof AudioContext !== "undefined") AC = AudioContext;
+    if (!AC){ sfxBroken = true; return null; }
+    sfxCtx = new AC();
+    sfxMaster = sfxCtx.createGain();
+    sfxMaster.gain.value = 0.15; // modest master level; per-sound levels below are relative to this
+    sfxMaster.connect(sfxCtx.destination);
+    sfxAmbienceSync();
+  } catch(e){ sfxCtx = null; sfxMaster = null; sfxBroken = true; }
+  return sfxCtx;
+}
+function sfxAmbienceBuffer(ctx){
+  if (sfxAmbBuffer) return sfxAmbBuffer;
+  var len = Math.max(1, Math.floor(ctx.sampleRate * 3)); // one 3-second loop, generated once and reused
+  var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  var d = buf.getChannelData(0);
+  var last = 0;
+  for (var i = 0; i < len; i++){
+    var white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02; // smoothed, fire-like body rather than raw hiss
+    d[i] = last * 3;
+    if (Math.random() < 0.00025) d[i] += (Math.random() * 2 - 1) * 0.18; // sparse crackle
+  }
+  sfxAmbBuffer = buf;
+  return buf;
+}
+function sfxAmbienceSync(){
+  if (!sfxCtx || !sfxMaster || sfxBroken) return;
+  try {
+    if (sfxMuted()){
+      // Mute drives ONLY the series mute gain (sfxAmbMute), never the
+      // working gain: WebAudio sums a gain AudioParam's intrinsic value
+      // with any connected inputs, so zeroing the working gain would
+      // still leave the LFO's +/-0.025 summed in and audible. A series
+      // node at 0 silences the whole chain no matter what feeds it.
+      if (sfxAmbMute) sfxAmbMute.gain.setTargetAtTime(0, sfxCtx.currentTime, 0.1); // fully silenced, source kept for instant resume
+      return;
+    }
+    if (sfxCtx.state === "suspended") return; // never schedule into a suspended context
+    if (!sfxAmbSrc){
+      var src = sfxCtx.createBufferSource(); src.buffer = sfxAmbienceBuffer(sfxCtx); src.loop = true;
+      var f = sfxCtx.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 500; f.Q.value = 0.4;
+      var g = sfxCtx.createGain(); g.gain.value = 0;
+      var lfo = sfxCtx.createOscillator(); lfo.type = "sine"; lfo.frequency.value = 0.07 + Math.random() * 0.06; // slow gain wander
+      var lfoGain = sfxCtx.createGain(); lfoGain.gain.value = 0.025;
+      lfo.connect(lfoGain); lfoGain.connect(g.gain);
+      var mg = sfxCtx.createGain(); mg.gain.value = 1; // series mute gain: the only node mute state ever drives
+      src.connect(f); f.connect(g); g.connect(mg); mg.connect(sfxMaster);
+      sfxAmbSrc = src; sfxAmbGain = g; sfxAmbMute = mg;
+      src.start(); lfo.start();
+    }
+    if (sfxAmbGain) sfxAmbGain.gain.setTargetAtTime(0.08, sfxCtx.currentTime, 0.25); // 0.08 of master: under every SFX; the LFO sums on top of this, untouched by mute
+    if (sfxAmbMute) sfxAmbMute.gain.setTargetAtTime(1, sfxCtx.currentTime, 0.1);
+  } catch(e){ /* ambience is optional: a failure here is silent, never an error */ }
+}
+if (typeof document !== "undefined" && document.addEventListener){
+  var sfxFirstGesture = function(){ sfxGestured = true; sfxEnsure(); };
+  document.addEventListener("pointerdown", sfxFirstGesture, true);
+  document.addEventListener("click", sfxFirstGesture, true);
+  document.addEventListener("keydown", sfxFirstGesture, true);
+}
+function sfxTone(freqA, freqB, dur, type, vol, delay){
+  if (sfxMuted()) return;
+  var ctx = sfxEnsure(); if (!ctx || !sfxMaster) return;
+  if (ctx.state === "suspended") return; // skip rather than queue: notes scheduled into a suspended context would pile up and fire together on resume
+  try {
+    var t0 = ctx.currentTime + (delay || 0);
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(Math.max(1, freqA), t0);
+    if (freqB && freqB !== freqA) o.frequency.exponentialRampToValueAtTime(Math.max(1, freqB), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(sfxMaster);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  } catch(e){ /* a failed sound is silent, never an error */ }
+}
+function sfxNoise(dur, freq, vol){
+  if (sfxMuted()) return false;
+  var ctx = sfxEnsure(); if (!ctx || !sfxMaster) return false;
+  if (ctx.state === "suspended") return false; // skipped, and sfxTap therefore does not stamp its throttle for a sizzle that never started
+  try {
+    var n = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    var buf = ctx.createBuffer(1, n, ctx.sampleRate);
+    var d = buf.getChannelData(0);
+    for (var i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n); // decaying white noise: a short sizzle
+    var src = ctx.createBufferSource(); src.buffer = buf;
+    var f = ctx.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = freq; f.Q.value = 0.9;
+    var g = ctx.createGain(); g.gain.value = vol;
+    src.connect(f); f.connect(g); g.connect(sfxMaster);
+    src.start();
+    return true;
+  } catch(e){ return false; /* silent */ }
+}
+function sfxTap(){
+  var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+  if (now - sfxLastTapAt < 60) return; // rapid tapping never stacks: at most one sizzle per 60 ms
+  if (sfxNoise(0.07, 2600 + Math.random() * 1400, 0.5)) sfxLastTapAt = now; // the throttle stamps only when a sizzle actually starts, so a tap that could not sound (no gesture yet, muted, no WebAudio) never eats the window
+}
+function sfxBuy(){ sfxTone(660, 660, 0.07, "triangle", 0.5, 0); sfxTone(880, 880, 0.1, "triangle", 0.5, 0.07); }
+function sfxChime(){ sfxTone(523.25, 523.25, 0.16, "sine", 0.45, 0); sfxTone(659.25, 659.25, 0.16, "sine", 0.45, 0.06); sfxTone(783.99, 783.99, 0.22, "sine", 0.45, 0.12); }
+function sfxDenied(){ sfxTone(160, 105, 0.15, "triangle", 0.5, 0); }
+function sfxPrestige(){ sfxTone(392, 392, 0.2, "triangle", 0.5, 0); sfxTone(523.25, 523.25, 0.2, "triangle", 0.5, 0.09); sfxTone(659.25, 659.25, 0.3, "triangle", 0.5, 0.18); }
+function sfxDing(){ sfxTone(1318.5, 1318.5, 0.3, "sine", 0.5, 0); sfxTone(1975.5, 1975.5, 0.18, "sine", 0.18, 0); }
+function sfxTick(){ sfxTone(1900, 1900, 0.03, "sine", 0.22, 0); }
+function syncMuteBtn(){
+  var label = sfxMuted() ? "\uD83D\uDD07 Sound: Off" : "\uD83D\uDD0A Sound: On";
+  var b = (typeof document !== "undefined") ? document.getElementById("muteBtn") : null;
+  if (b) b.textContent = label;
+  var top = (typeof document !== "undefined") ? document.getElementById("muteBtnTop") : null;
+  if (top) top.textContent = label;
+}
 /* ============================== DATA ============================== */
 var GENS = [
   { name:"Prep Cook",        desc:"Rubs, trims, and keeps the cutting board moving.",        baseCost:15,       baseCps:0.6,   icon:"knife" },
@@ -1837,6 +1982,7 @@ function doTap(ev){
   earn(v); S.totalTaps++; S.heat = Math.min(100, S.heat + 7 * (crewPerkIsB(1) ? 1.2 : 1));
   spawnFloat(v); spawnEmbers();
   render();
+  sfxTap();
 }
 function spawnFloat(v){
   var btn = $("tapBtn");
@@ -1861,8 +2007,8 @@ function buyGen(idx){
   var count = q.count;
   var cost = q.cost;
   if (S.cash < cost){
-    if (buyMode === "max"){ toast("Not enough cash for a "+GENS[idx].name+" yet."); return; }
-    toast("Not enough cash yet. Keep tapping."); return;
+    if (buyMode === "max"){ toast("Not enough cash for a "+GENS[idx].name+" yet."); sfxDenied(); return; }
+    toast("Not enough cash yet. Keep tapping."); sfxDenied(); return;
   }
   var before = S.gens[idx];
   S.cash -= cost; S.gens[idx] += count;
@@ -1871,10 +2017,12 @@ function buyGen(idx){
     if (before < m && S.gens[idx] >= m) toast("🎉 Milestone: "+GENS[idx].name+" ×"+m+" owned. Output doubled!");
   });
   buildUpgrades(); render();
+  sfxBuy();
 }
 function buyUpgrade(id){
   var u = null; UPGRADES.forEach(function(x){ if (x.id===id) u=x; });
-  if (!u || S.upgrades[id] || S.cash < tourUpgradeCost(u)) return;
+  if (!u || S.upgrades[id]) return;
+  if (S.cash < tourUpgradeCost(u)){ sfxDenied(); return; }
   // Hands Off guard: while that contract is active, a tap upgrade buy
   // first opens a confirm stating the buy fails the contract on the
   // spot. The purchase proceeds only on confirm.
@@ -1895,13 +2043,16 @@ function doBuyUpgrade(id){
   if (u.type === "tap" && S.contract && S.contract.id === "handsoff" && S.contract.status === "active") failContract(); // Hands Off fails the moment any tap upgrade is bought
   toast("Upgrade on: "+u.name+" ("+u.effect+")");
   buildUpgrades(); render();
+  sfxChime();
 }
 function buyLegend(id){
   var u = null; LEGEND.forEach(function(x){ if (x.id===id) u=x; });
-  if (!u || S.legend[id] || S.trophies < u.cost) return;
+  if (!u || S.legend[id]) return;
+  if (S.trophies < u.cost){ sfxDenied(); return; }
   S.trophies -= u.cost; S.legend[id] = true;
   toast("🏆 Legend upgrade: "+u.name);
   buildLegend(); render();
+  sfxChime();
 }
 function doPrestige(chosenContractId){
   if (cookoffActive){ toast("Finish the Turn-In window before ending the season."); return; }
@@ -1958,6 +2109,7 @@ function doPrestige(chosenContractId){
   S = fresh;
   buildUpgrades(); buildLegend(); render();
   toast("🏆 Season "+S.seasons+" in the books. +"+totalGain+" trophies."+(contractBonus > 0 ? " Contract met: "+contractPaidName+" paid +"+contractBonus+" bonus trophies." : "")+(newContract ? " New contract locked in: "+contractDef(newContract.id).name+"." : "")+" New season, faster pit.");
+  sfxPrestige();
   if (fireFullTour) toast("Full Tour! All four regions stamped.");
 }
 
@@ -2232,6 +2384,7 @@ function claimLedgerGoal(id){
   S.ledgerClaimed[id] = true;
   recordLedgerClaim(S, id);
   earn(amount);
+  sfxBuy(); // the claim just credited: payoff sound, only on this real-claim path
   // All-goals celebration: fired only here, on the claiming action that
   // completes the full set, and only once ever per save. The persisted
   // allGoalsCelebrated flag is set before the modal opens and saved with
@@ -2263,6 +2416,7 @@ function claimAllGoals(){
     recordLedgerClaim(S, g.id); // each claim lands in the browser ledger record, same as an individual claim
   });
   earn(total);
+  sfxChime(); // Claim All just credited: payoff chime, only when at least one goal was ready
   // Same one-time all-goals celebration rule as an individual claim: it
   // fires only on the claiming action that completes the full set, and
   // the persisted flag is set before the modal opens, so it can never
@@ -2359,6 +2513,7 @@ function startCookoff(){
   if (cookoffTimer) clearInterval(cookoffTimer);
   cookoffTimer = setInterval(cookoffTick, 100);
   render();
+  sfxDing();
   return true;
 }
 /* Time-based Turn-In scoring: elapsed real time is accumulated and spent
@@ -2485,6 +2640,7 @@ function finishCookoff(){
   }
   var enterBtn = $("enterCookoffBtn"); if (enterBtn) enterBtn.disabled = true;
   autosave(); buildLegend(); render();
+  sfxDing();
   openModal("Cookoff Results", body, [{label:"Back to the Pit", primary:true}]);
   return place;
 }
@@ -2749,6 +2905,7 @@ function acceptCatering(idx){
   if (S.cateringSpent.indexOf(idx) < 0) S.cateringSpent.push(idx);
   recordCateringSpent(S);
   saveCateringRecord();
+  sfxBuy(); // offer accepted and booked: payoff sound, only on this success path
   if (cateringTimer) clearInterval(cateringTimer);
   cateringTimer = setInterval(cateringTick, 100);
   autosave();
@@ -3588,6 +3745,7 @@ function importSaveObject(data, source){
   if (paid){
     S.offlineClaims = (S.offlineClaims||0) + 1;
     earn(offlineGain);
+    sfxBuy(); // Welcome Back offline earnings just credited: payoff sound
     offlineBody = "<p>Your crew kept the pits lit for <b>"+fmtTime(capped)+"</b>"+(awaySeconds > offlineCapSeconds() ? " (capped at "+(offlineCapSeconds()/3600)+" hours)" : "")+" at <b>"+Math.round(offlineRate()*100)+"%</b> of your rate.</p><p>Offline earnings: <b>"+fmtMoney(offlineGain)+"</b></p>";
   }
   if (dailyDue){
@@ -3809,7 +3967,7 @@ $("prestigeBtn").addEventListener("click", function(){
       doPrestige(sel ? sel.value : "");
     }}]);
 });
-$("exportBtn").addEventListener("click", exportSave);
+$("exportBtn").addEventListener("click", function(){ sfxTick(); exportSave(); });
 $("importBtn").addEventListener("click", function(){
   if (cookoffActive){ toast("Finish the Turn-In window before importing a save."); return; }
   if (activeCatering){ toast("Finish or abandon the catering reservation first."); return; }
@@ -3865,6 +4023,15 @@ $("shareBtn").addEventListener("click", function(){
   } else { fallback(); }
 });
 $("claimAllBtn").addEventListener("click", function(){ claimAllGoals(); });
+$("muteBtn").addEventListener("click", function(){
+  setSfxMuted(!sfxMuted());
+  syncMuteBtn();
+});
+$("muteBtnTop").addEventListener("click", function(){
+  setSfxMuted(!sfxMuted());
+  syncMuteBtn();
+});
+syncMuteBtn();
 $("howBtn").addEventListener("click", function(){
   var perStage = stagePerPct(), maxStage = stageMaxPct();
   openModal("How to Play",
@@ -3887,6 +4054,7 @@ document.querySelectorAll("[data-cookcat]").forEach(function(b){
     b.classList.add("on");
     selectedCookoffCategory = b.getAttribute("data-cookcat");
     render();
+    sfxTick();
   });
 });
 $("abandonCaterBtn").addEventListener("click", function(){
